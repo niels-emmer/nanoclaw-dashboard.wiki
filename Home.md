@@ -1,3 +1,5 @@
+# Nanoclaw Dashboard
+
 Welcome to the Nanoclaw Dashboard wiki. This wiki is automatically synced
 from the repository `docs/` folder — do not edit pages directly here.
 Edit the source files in `docs/` instead.
