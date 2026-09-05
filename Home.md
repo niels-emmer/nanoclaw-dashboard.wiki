@@ -7,7 +7,7 @@ Edit the source files in `docs/` instead.
 ## Pages
 
 - [Architecture](Architecture) — System design, data flow, component responsibilities
-- [Decisions](Decisions) — Architecture Decision Record (ADR) log
+- [Decision-Log](Decision-Log) — Architecture Decision Record (ADR) log
 
 ## Quick links
 
