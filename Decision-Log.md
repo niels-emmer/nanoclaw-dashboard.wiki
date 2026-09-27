@@ -215,3 +215,81 @@ Document architectural decisions here (lightweight ADRs). Each entry cites ratio
   - Future timestamps no longer appear; naive local times are normalized to UTC before display.
   - `schema_version` unchanged (no telemetry schema or transport change); timestamp semantics are normalized at the source.
   - Covered by new unit tests: `buildActivityFeed` sorting (frontend) and `_normalize_timestamp` (backend).
+
+## 0021 – Instance details screen: instance_info + config_snapshot events (2026-09-05)
+- **Status**: Accepted
+- **Context**: The wallboard shows live orchestration but nothing about the instance itself. The user asked for a deep-dive screen opened from the top-bar liveness indicator: instance details (version, uptime, resources, skills, models, agents, tools), a browseable view of the user/group configuration markdown files, and a live metrics bar (messages/errors, token buffer, time to reset, host). Nanoclaw has no HTTP API (admin surface is the `ncl` CLI over a Unix socket), so config must be read from the filesystem.
+- **Decision**:
+  - Add two periodic snapshot event types to the telemetry schema: `instance_info` (details + metrics, JSON-encoded in `payload.meta.instance`) and `config_snapshot` (grouped config files, JSON-encoded in `payload.meta.groups`) — following the existing `topology_snapshot` meta convention. Bump `schema_version` to `0.3.0`.
+  - Mock source emits both periodically (~10/40 ticks) with realistic random-walk resources and synthetic markdown config groups (Agents, Skills, Workflow & Governance, Global/User).
+  - Real nanoclaw source derives instance info from agent configs/sessions + host readings (`/proc/meminfo`, loadavg, `shutil.disk_usage`, best-effort) and collects config-relevant markdown only — the `groups/` subtree (agent instructions, memory, projects), the `container/` subtree (shared CLAUDE.md, skills, excluding `agent-runner` source), and root-level `*.md` (AGENTS.md, CLAUDE.md) — grouped by directory with the `groups/` prefix stripped from labels. The existing read-only bind mount (`NANOCLAW_HOST_DATA` → `/nanoclaw:ro`) already covers these — no new mount required. (Restricting the glob to config-relevant paths was added after live testing showed the 40-file cap was consumed by the product's own `src/`/`docs/` markdown before reaching the agent configs.)
+- **Config browser is metadata-only + on-demand content.** Live testing showed ~425 markdown files across 15 agent groups (marvin = `dm-with-niels`, 100 files) — sending all content periodically was impractical. `config_snapshot` now carries the full folder tree with file metadata only (no content, no cap problem); the frontend fetches individual file contents on demand via a new `GET /api/config/file` endpoint (origin-validated, path-traversal-safe, `.md`-only, 20 KB cap). The browser renders folders collapsed (agent → projects/sub-divisions) and expands on click. Conversation logs are excluded.
+  - Frontend: `instance_info`/`config_snapshot` are handled in the pure reducer (excluded from activity history, like `delivery_update`); the liveness indicator in `StatusStrip` becomes a button that opens a full-screen `InstanceDetails` overlay (header with back-to-dashboard, details row, collapsible config browser, resource sparkline strip). Uptime ticks locally every second; missing fields render as "—".
+- **Consequences**:
+  - The instance details screen updates in real time via the existing WebSocket stream; no new transport.
+  - Config browsing works in mock mode (synthetic files) and real mode (actual nanoclaw config markdown); if the real source finds no markdown, the browser shows an empty state rather than breaking.
+  - `schema_version` bumped to `0.3.0`; `frontend/src/lib/types.ts` mirrored; `API.md`, `README.md`, and `ARCHITECTURE.md` updated.
+  - Covered by new tests: backend mock `instance_info`/`config_snapshot` structure, frontend reducer handling, StatusStrip click, and `InstanceDetails` rendering.
+- **Amended 2026-09-05 (post-feedback rounds)**:
+  - **Config-browser file context** — each file shows a role badge + description derived from its path (standing instructions, memory map/doctrine, composed CLAUDE.md, skills, projects, etc.) and OKF YAML frontmatter (`title`/`type`/`description`/`tags`) is parsed from memory concept files. Frontend-only (`configFileContext.ts`).
+  - **Top-level folder labels** — the tree maps the raw directory names to canonical concepts per the nanoclaw docs: `groups` → **Agents** (one workspace per agent), `container` → **Shared runtime** (base image, agent-runner, skills), `root` → **Install root**, with wrapping descriptions.
+  - **Main agent group surfaced** — the human-facing agent (sticky `humanAgentId` from real human channels) is mapped to its config folder via the `agent_groups.folder` column, now included per agent in `instance_info` (`folder` field — additive, no `schema_version` bump). The Agents folder expands by default and the main agent's folder is sorted to the top with a **Main** badge.
+  - **Resource sparkline strip** — the bottom metrics bar (messages/errors already on the main dashboard; token-buffer/time-to-reset had no data source) was replaced with CPU/memory/disk sparklines fed by the periodic `instance_info` events (accumulated in the reducer, ~30 min window) plus host details, freeing vertical space for the config browser.
+  - **CPU fix** — the real source's `cpuPercent` was computed from `os.getloadavg()` (a host-global run-queue length) and pegged at 100% on the busy host; now computed from `/proc/stat` jiffie deltas between polls (the `top` method).
+
+## 0022 – GitHub discoverability polish: description, topics, social preview (2026-09-21)
+- **Status**: Accepted
+- **Context**: An organic-traffic audit flagged four repo-level discoverability issues: (1) the repo description ended with a double period and described the retired v2 orbit-canvas design; (2) the `nanoclaw` topic is self-referential with no existing audience; (3) the release feed appeared empty; (4) the OG social preview was GitHub's auto-generated gradient card.
+- **Decision**:
+  - Rewrote the repo description to describe the current product and target searchable keywords: *"Real-time telemetry dashboard for AI agent orchestrators — live WebSocket event stream, hierarchical tree visualization, and agent activity feed on a single 1080p screen."*
+  - Replaced the `nanoclaw` topic with audience-bearing topics: `observability`, `monitoring`, `real-time`, `websocket-server`, `dashboard`, `visualization` (kept `ai-agents`, `fastapi`, `opencode`, `react`, `telemetry`, `typescript`, `web`).
+  - Releases: verified already healthy — v1.3.1 latest (2026-09-06), tags pushed, `release.yml` green. No action needed; the audit was stale.
+  - Social preview: generated `docs/social-preview.png` (1280×640, GitHub's recommended size) from the dashboard's design tokens (dark gradient, accent blue, pulse colors, Space Grotesk) with a stylized tree-graph motif. GitHub exposes no API for the social preview image, so upload is a one-time manual step via Settings → Social Preview.
+- **Consequences**:
+  - Repo now surfaces under active topic pages (observability, monitoring, real-time, websocket-server) instead of the self-referential `nanoclaw`.
+  - Description is accurate to the current tree-graph product and keyword-rich for search.
+  - Social preview requires a manual upload (no API path); the asset is versioned in-repo at `docs/social-preview.png`.
+  - No code, schema, or dependency changes; no `schema_version` bump.
+
+## 0023 – Dependabot batch: frontend dependency bumps (2026-09-21)
+- **Status**: Accepted
+- **Context**: Nine open dependabot PRs accumulated on the frontend. Six were independently green; three were coupled or conflicted and required coordinated handling.
+- **Decision**:
+  - Merged the six green bumps directly: oxlint 1.80.0→1.82.0, vite 8.2.2→8.3.0, @types/node 26.4.0→26.5.1, @heroui/styles 3.2.2→3.2.5, lucide-react 1.35.0→1.45.0, vitest 4.1.11→5.0.0.
+  - React 19.2.8→19.3.0 (#68) and react-dom 19.2.8→19.3.0 (#65) are coupled — react and react-dom must match exactly. Merged react first, then rebased the react-dom branch onto the new main and merged. Both branches were conflict-resolved locally (lockfile regenerated via `npm install --package-lock`) and verified: lint 0 errors, build passes, 83/83 frontend tests pass.
+  - @heroui/react 3.2.2→3.2.6 (#64) failed CI with an upstream peer conflict: `@heroui/react@3.2.6` requires peer `react-aria@^3.52.1`, but the old lockfile pinned `@adobe/react-spectrum@3.47.2` → `react-aria@3.50.0`. Fixed by regenerating the lockfile with a fresh resolution — `@adobe/react-spectrum@3.47.5` (latest in the `^3.47.0` range) pulls `react-aria@3.52.1`, satisfying the peer requirement. Verified locally before merge.
+- **Consequences**:
+  - All nine dependabot PRs merged; `main` is green (backend pytest + frontend lint/build/test all pass in CI).
+  - `THIRD_PARTY.md` updated to the new versions (react/react-dom 19.3.0, vite 8.3.0, vitest 5.0.1, oxlint 1.83.0, lucide-react 1.47.0, @types/node 26.6.2, @types/react 19.3.0, @types/react-dom 19.3.0, @heroui/react 3.2.6, @heroui/styles 3.2.6).
+  - No telemetry schema or transport change; no `schema_version` bump.
+  - Note: the Heroui react-aria peer conflict is upstream (Heroui pins `@react-types/color@3.2.0` while requiring `react-aria@^3.52.1`); the fresh lockfile resolution works today but may recur on future Heroui bumps.
+
+## 0024 – Backup / restore for nanoclaw config (2026-09-21)
+- **Status**: Accepted
+- **Context**: Operators need to clone a nanoclaw instance (fresh-host restore) and selectively import config (agents, wirings, users, orchestrator rules) into a running one. The dashboard mounts the nanoclaw data folder **read-only by design** (ADR 0006), so the dashboard backend can read state but must never write to it.
+- **Decision**:
+  - **Backup** runs in the dashboard backend: it reads the read-only mount, collects selected categories into a staging dir, and writes a `.tar.gz` archive plus a self-contained `restore.sh` into a **new writable `backups/` folder** inside the dashboard repo (mounted at `/backups` in Docker; the nanoclaw mount stays `:ro`).
+  - **Restore** is executed by the host-side `restore.sh` (the user runs it on the nanoclaw host, where the data is writable and the service can be stopped). The script supports `plan` (dry-run), `restore` (full, stop→replace→restart→health-check), and `import` (partial, stop→apply→restart); it uses the nanoclaw checkout's `better-sqlite3` via an embedded Node helper, snapshots current state before applying, and never restores `data/upgrade-state.json`.
+  - **Categories**: `full` (everything incl. raw `v2.db`), `agents` (all or specific ids), `orchestrator` (destinations + message policies + wirings/channels + orchestrator group), `channels`, `users`, `memory`, `tasks`, `env` (`.env`, **passphrase-encrypted** with openssl AES-256-CBC — required, never plaintext), `history` (opt-in session DBs).
+  - **Conflict handling**: plan reports create/skip/overwrite/replace per item; default policy is skip-on-collision with an `--overwrite` flag; schema-version downgrade is refused.
+  - **Out of scope**: the OneCLI Agent Vault (separate system; restore instructions document reconnecting it) and `~/.config/nanoclaw` allowlists (outside the mount; documented manual step).
+  - **Live-validation refinements (2026-09-21, from the production host)**: agent group folders are dominated by working data — `work`/`repos`/`projects`/`conversations` (up to 6.8 GB per group, mostly git clones of remotes), `.pnpm-store` (~930 MB), and build caches (`.next`, `dist`, `build`, `.cache`). The `agents` category therefore backs up **configuration only**: instructions, memory, notes, and files under 10 MiB; working data and transient dirs are excluded (a future opt-in category could include them). The backend container runs as the host user (`NANOCLAW_UID`/`NANOCLAW_GID`) so `backups/` archives + restore scripts are owned by the operator, not root. The restore script probes for a node that can load the checkout's `better-sqlite3` (the nanoclaw service typically runs an nvm-managed Node whose ABI matches the pnpm-store binding; the system `node` often does not).
+- **Consequences**:
+  - New endpoints under `/api/backup` (status, create, list, download, plan, restore-script), all origin-validated like `/api/config/file`; `GET /status` returns 200 with `enabled: false` in mock mode, the rest return 503. An optional `NANOCLAW_BACKUP_TOKEN` shared secret (sent as `X-Backup-Token`) hardens the surface beyond the origin check.
+  - New `NANOCLAW_BACKUP_DIR` setting + `backups/` mount in `docker-compose.yml`; `backups/` is gitignored (may contain encrypted secrets). The backend service runs as the host user via `NANOCLAW_UID`/`NANOCLAW_GID` so the operator can read/run the restore scripts.
+  - No new Python/JS dependencies (stdlib + `openssl` binary, already present in `python:3.11-slim`).
+  - No telemetry schema or transport change; no `schema_version` bump.
+  - Threat model updated for the new read-only endpoints and the host-side restore script (see `docs/threat-models/2026-07-25.md`).
+
+## 0025 – Demo instance: multi-tier mock profile + proxy-network compose override (2026-09-27)
+- **Status**: Accepted
+- **Context**: The user wants a self-contained demo instance of the dashboard on a VPS — no nanoclaw host — with a realistic multi-tier agent network an engineer would use, coherent demo message content, and the UI reachable only through a reverse proxy. The default mock profile is a flat specialist roster with no human-channel traffic, so the Human node never renders in mock mode.
+- **Decision**:
+  - **Demo mock profile** (`NANOCLAW_MOCK_PROFILE=demo`, `backend/app/telemetry/demo_profile.py`): `MockTelemetrySource` becomes profile-driven (content dicts moved to instance attributes). The demo profile defines a 3-tier roster — `orchestrator` root → `concierge` (human-facing, whatsapp), `route-planner` → [`route-optimizer`, `route-validator`], `coder` → [`reviewer`, `tester`], plus `architect`/`researcher`/`editor`/`terminal`/`plotter` — with coherent engineering story content and human-channel events (`channel:whatsapp` ↔ `agent:concierge`) that drive the Human node.
+  - **Compose override** (`docker-compose.demo.yml`): removes all host port mappings; the frontend joins the external proxy network (reverse-proxy ingress only; network name from `NANOCLAW_PROXY_NETWORK` in the gitignored `.env`) and the backend is reachable only from the frontend over an internal network. **Nothing is exposed on the host.**
+  - **Privacy**: the human-facing agent is named `concierge` (a role, not a person). VPS address, folder path, and reverse-proxy network name are host-specific and live only in the gitignored `.env` on the host / orchestrator memory — never in the repo. Deployment steps are documented generically in `docs/DEMO.md`.
+- **Consequences**:
+  - New `NANOCLAW_MOCK_PROFILE` setting (`default` | `demo`); default behavior unchanged. The demo profile overrides the configured agent roster so the hierarchy is always complete.
+  - No new dependencies; no telemetry schema or transport change; no `schema_version` bump.
+  - The demo override drops the nanoclaw read-only mount (mock mode needs no data); the backup surface stays available but is not exposed (no host ports).
+  - Threat model unchanged: the demo instance exposes no new network surface beyond the reverse-proxy ingress to the frontend (same-origin WS/API proxying as the production compose).
